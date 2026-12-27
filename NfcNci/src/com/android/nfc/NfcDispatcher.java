@@ -318,6 +318,7 @@ class NfcDispatcher {
 
         public Intent setNdefIntent() {
             intent.setAction(NfcAdapter.ACTION_NDEF_DISCOVERED);
+            removeViewCategories();
             if (ndefUri != null) {
                 intent.setData(ndefUri);
                 return intent;
@@ -342,10 +343,17 @@ class NfcDispatcher {
             return null;
         }
 
+        /** Removes the categories added by setViewIntent(). */
+        private void removeViewCategories() {
+            intent.removeCategory(Intent.CATEGORY_DEFAULT);
+            intent.removeCategory(Intent.CATEGORY_BROWSABLE);
+        }
+
         public Intent setTechIntent() {
             intent.setData(null);
             intent.setType(null);
             intent.setAction(NfcAdapter.ACTION_TECH_DISCOVERED);
+            removeViewCategories();
             return intent;
         }
 
@@ -353,6 +361,7 @@ class NfcDispatcher {
             intent.setData(null);
             intent.setType(null);
             intent.setAction(NfcAdapter.ACTION_TAG_DISCOVERED);
+            removeViewCategories();
             return intent;
         }
 
@@ -378,6 +387,38 @@ class NfcDispatcher {
 
         public String getUri() {
             return ndefUri.toString();
+        }
+
+        /** Returns whether the user has turned off "Launch via NFC" for the app. */
+        private boolean isMutedApp(String packageName, int userId) {
+            return mIsTagAppPrefSupported
+                    && !mNfcAdapter
+                            .getTagIntentAppPreferenceForUser(userId)
+                            .getOrDefault(packageName, true);
+        }
+
+        /** Returns whether "Launch via NFC" is turned off in all active users that have the app. */
+        boolean isMutedApp(String packageName) {
+            if (!mIsTagAppPrefSupported) return false;
+            boolean isMuted = false;
+            for (UserHandle uh : getCurrentActiveUserHandles()) {
+                // The list can contain apps that were uninstalled while the user wasn't active.
+                if (!isInstalled(context.createContextAsUser(uh, /* flags= */ 0), packageName)) {
+                    continue;
+                }
+                if (!isMutedApp(packageName, uh.getIdentifier())) return false;
+                isMuted = true;
+            }
+            return isMuted;
+        }
+
+        private static boolean isInstalled(Context userContext, String packageName) {
+            try {
+                userContext.getPackageManager().getApplicationInfo(packageName, /* flags= */ 0);
+                return true;
+            } catch (NameNotFoundException e) {
+                return false;
+            }
         }
 
         List<ResolveInfo> checkPrefList(List<ResolveInfo> activities, int userId) {
@@ -544,6 +585,8 @@ class NfcDispatcher {
             List<ResolveInfo> activities = queryNfcIntentActivitiesAsUser(
                     packageManager, intentToStart, UserHandle.of(ActivityManager.getCurrentUser()));
             activities = activities.stream().filter(activity -> activity.activityInfo.exported)
+                    .filter(activity -> !isMutedApp(activity.activityInfo.packageName,
+                            ActivityManager.getCurrentUser()))
                     .collect(Collectors.toList());
             if (activities.size() > 0) {
                 if (DBG) Log.d(TAG, "tryStartActivity: currentUser");
@@ -952,6 +995,9 @@ class NfcDispatcher {
         // Try to perform regular launch of the first Application Record
         if (packages.size() > 0) {
             String firstPackage = packages.get(0);
+            if (dispatch.isMutedApp(firstPackage)) {
+                return false;
+            }
             PackageManager pm;
             for (UserHandle uh : luh) {
                 try {
@@ -963,28 +1009,26 @@ class NfcDispatcher {
                     return false;
                 }
                 Intent appLaunchIntent = pm.getLaunchIntentForPackage(firstPackage);
+                if (appLaunchIntent == null) continue;
                 Tag tag = dispatch.tag;
                 appLaunchIntent.putExtra(NfcAdapter.EXTRA_TAG, tag);
                 String aid = getAidFromGestureTag(tag);
                 if (aid != null) {
                     appLaunchIntent.putExtra(NfcAdapter.EXTRA_AID, aid);
                 }
-                if (appLaunchIntent != null) {
-                    ResolveInfo ri = pm.resolveActivity(appLaunchIntent, 0);
-                    if (ri != null && ri.activityInfo != null && ri.activityInfo.exported
-                            && dispatch.tryStartActivity(appLaunchIntent)) {
-                        if (DBG)  {
-                            if (isAar) {
-                                Log.i(TAG, "tryActivityOrLaunchAppStore: "
-                                        + "matched AAR to application launch");
-                            } else {
-                                Log.i(TAG, "tryActivityOrLaunchAppStore: "
-                                        + "matched OEM to application launch");
-                            }
-
+                ResolveInfo ri = pm.resolveActivity(appLaunchIntent, 0);
+                if (ri != null && ri.activityInfo != null && ri.activityInfo.exported
+                        && dispatch.tryStartActivity(appLaunchIntent)) {
+                    if (DBG)  {
+                        if (isAar) {
+                            Log.i(TAG, "tryActivityOrLaunchAppStore: "
+                                    + "matched AAR to application launch");
+                        } else {
+                            Log.i(TAG, "tryActivityOrLaunchAppStore: "
+                                    + "matched OEM to application launch");
                         }
-                        return true;
                     }
+                    return true;
                 }
             }
 
@@ -1021,23 +1065,8 @@ class NfcDispatcher {
             Log.d(TAG, "tryNdef: message: " + message.toString());
         }
 
-        // Try to start AAR activity (OEM proprietary format) with matching filter
-        List<String> oemPackages = extractOemPackages(message);
-        if (oemPackages.size() > 0) {
-            return tryActivityOrLaunchAppStore(dispatch, oemPackages, false);
-        }
-
-        // Try to start AAR activity with matching filter
-        List<String> aarPackages = extractAarPackages(message);
-        if (aarPackages.size() > 0) {
-            return tryActivityOrLaunchAppStore(dispatch, aarPackages, true);
-        }
-
-        List<UserHandle> luh = dispatch.getCurrentActiveUserHandles();
-
-        // regular launch
+        // Handle web links before either kind of application record.
         dispatch.intent.setPackage(null);
-
         if (dispatch.isWebIntent()) {
             dispatch.setViewIntent();
             if (dispatch.hasIntentReceiver()) {
@@ -1054,7 +1083,22 @@ class NfcDispatcher {
                 }
                 return false;
             }
+            dispatch.setNdefIntent();
         }
+
+        // Try to start AAR activity (OEM proprietary format) with matching filter
+        List<String> oemPackages = extractOemPackages(message);
+        if (oemPackages.size() > 0) {
+            return tryActivityOrLaunchAppStore(dispatch, oemPackages, false);
+        }
+
+        // Try to start AAR activity with matching filter
+        List<String> aarPackages = extractAarPackages(message);
+        if (aarPackages.size() > 0) {
+            return tryActivityOrLaunchAppStore(dispatch, aarPackages, true);
+        }
+
+        List<UserHandle> luh = dispatch.getCurrentActiveUserHandles();
 
         for (UserHandle uh : luh) {
             try {

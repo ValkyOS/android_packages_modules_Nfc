@@ -25,9 +25,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -423,6 +425,77 @@ public final class NfcDispatcherTest {
         mNfcDispatcher.setOemExtension(nfcOemExtensionCallback);
         mNfcDispatcher.receiveOemCallbackResult(tag, ndefMessage);
         verify(nfcOemExtensionCallback).onNdefMessage(any(), any(), any());
+    }
+
+    @Test
+    public void webLinkWithAppRecordAsksBeforeLaunching() {
+        NdefMessage message = new NdefMessage(NdefRecord.createUri("https://example.com"),
+                NdefRecord.createApplicationRecord("com.example.app"));
+        NfcDispatcher.DispatchInfo dispatch = new NfcDispatcher.DispatchInfo(
+                mockContext, mNfcInjector, mock(Tag.class), message);
+        when(mUserManager.getEnabledProfiles()).thenReturn(new ArrayList<>(List.of(UserHandle.of(0))));
+        ResolveInfo browser = new ResolveInfo();
+        browser.activityInfo = new ActivityInfo();
+        browser.activityInfo.exported = true;
+        when(mPackageManager.queryIntentActivitiesAsUser(any(), any(), any()))
+                .thenReturn(List.of(browser));
+        NfcDispatcher dispatcher = spy(mNfcDispatcher);
+        doReturn(true).when(dispatcher).showWebLinkConfirmation(dispatch);
+
+        assertTrue(dispatcher.tryNdef(dispatch, message));
+        verify(dispatcher).showWebLinkConfirmation(dispatch);
+        verify(dispatcher, never()).extractOemPackages(message);
+        verify(mockContext, never()).startActivityAsUser(any(Intent.class), any());
+        assertThat(dispatch.intent.getAction()).isEqualTo(Intent.ACTION_VIEW);
+        assertThat(dispatch.intent.getPackage()).isNull();
+        dispatch.setNdefIntent();
+        assertFalse(dispatch.intent.hasCategory(Intent.CATEGORY_BROWSABLE));
+        assertFalse(dispatch.intent.hasCategory(Intent.CATEGORY_DEFAULT));
+    }
+
+    @Test
+    public void blockedRecordSkipsLauncherAndStore() {
+        String pkg = "com.example.app";
+        when(mUserManager.getEnabledProfiles()).thenReturn(new ArrayList<>(List.of(UserHandle.of(0))));
+        when(mNfcAdapter.getTagIntentAppPreferenceForUser(0)).thenReturn(Map.of(pkg, false));
+        NfcDispatcher.DispatchInfo dispatch = new NfcDispatcher.DispatchInfo(
+                mockContext, mNfcInjector, mock(Tag.class), null);
+        dispatch.intent.setAction(NfcAdapter.ACTION_NDEF_DISCOVERED);
+        assertFalse(mNfcDispatcher.tryActivityOrLaunchAppStore(dispatch, List.of(pkg), true));
+        verify(mPackageManager, never()).getLaunchIntentForPackage(pkg);
+        verify(mockContext, never()).startActivityAsUser(any(Intent.class), any());
+    }
+
+    @Test
+    public void appRecordRespectsEachActiveProfile() {
+        String pkg = "com.example.app";
+        when(mUserManager.getEnabledProfiles()).thenReturn(
+                new ArrayList<>(List.of(UserHandle.of(0), UserHandle.of(10))));
+        when(mNfcAdapter.getTagIntentAppPreferenceForUser(0)).thenReturn(Map.of(pkg, false));
+        when(mNfcAdapter.getTagIntentAppPreferenceForUser(10)).thenReturn(Map.of(pkg, true));
+        NfcDispatcher.DispatchInfo dispatch = new NfcDispatcher.DispatchInfo(
+                mockContext, mNfcInjector, mock(Tag.class), null);
+        assertFalse(dispatch.isMutedApp(pkg));
+        when(mNfcAdapter.getTagIntentAppPreferenceForUser(10)).thenReturn(Map.of(pkg, false));
+        assertTrue(dispatch.isMutedApp(pkg));
+    }
+
+    @Test
+    public void regularLaunchRejectsBlockedCurrentUser() {
+        String pkg = "com.example.app";
+        when(mUserManager.getEnabledProfiles()).thenReturn(new ArrayList<>());
+        when(mNfcAdapter.getTagIntentAppPreferenceForUser(anyInt())).thenReturn(Map.of(pkg, false));
+        ResolveInfo app = new ResolveInfo();
+        app.activityInfo = new ActivityInfo();
+        app.activityInfo.exported = true;
+        app.activityInfo.packageName = pkg;
+        app.activityInfo.applicationInfo = new ApplicationInfo();
+        when(mPackageManager.queryIntentActivitiesAsUser(any(), any(), any()))
+                .thenReturn(List.of(app));
+        NfcDispatcher.DispatchInfo dispatch = new NfcDispatcher.DispatchInfo(
+                mockContext, mNfcInjector, mock(Tag.class), null);
+        assertFalse(dispatch.tryStartActivity(new Intent(Intent.ACTION_MAIN).setPackage(pkg)));
+        verify(mockContext, never()).startActivityAsUser(any(Intent.class), any());
     }
 
     @Test
