@@ -676,6 +676,10 @@ public class NativeNfcManager implements DeviceHost {
     private void notifyWlcStopped(int wpt_end_condition) {
         mListener.onWlcStopped(wpt_end_condition);
     }
+    private void notifyTagConnectionChanged(boolean connected) {
+        mListener.onTagConnectionChanged(connected);
+    }
+
     private void notifyTagDiscovered(boolean discovered) {
         mListener.onTagRfDiscovered(discovered);
     }

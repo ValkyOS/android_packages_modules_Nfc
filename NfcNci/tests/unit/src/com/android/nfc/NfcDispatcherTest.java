@@ -15,6 +15,8 @@
  */
 package com.android.nfc;
 
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.anyBoolean;
 import static android.nfc.tech.Ndef.EXTRA_NDEF_MSG;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -191,6 +193,20 @@ public final class NfcDispatcherTest {
     @After
     public void tearDown() {
         mStaticMockSession.finishMocking();
+    }
+
+    @Test
+    public void testLabelsStayWithinProfile() {
+        Context owner = mock(Context.class);
+        Context profile = mock(Context.class);
+        NfcTagAllowNotification notice = mock(NfcTagAllowNotification.class);
+        when(mNfcInjector.createNfcTagAllowNotification(any(), any(), anyBoolean()))
+                .thenReturn(notice);
+        NfcDispatcher.showTagNotifications(mNfcInjector, owner, List.of("Personal"), List.of());
+        NfcDispatcher.showTagNotifications(mNfcInjector, profile, List.of(), List.of("Work"));
+        verify(mNfcInjector).createNfcTagAllowNotification(owner, List.of("Personal"), true);
+        verify(mNfcInjector).createNfcTagAllowNotification(profile, List.of("Work"), false);
+        verify(notice, times(2)).startNotification();
     }
 
     @Test
@@ -773,6 +789,7 @@ public final class NfcDispatcherTest {
         when(mockContext.createPackageContextAsUser(anyString(), anyInt(),
                 any(UserHandle.class))).thenReturn(context);
         when(context.getPackageManager()).thenReturn(pm);
+        when(context.createContextAsUser(any(), anyInt())).thenReturn(context);
         when(pm.getLaunchIntentForPackage(packages.getFirst())).thenReturn(appLaunchIntent);
         when(pm.resolveActivity(appLaunchIntent, 0)).thenReturn(null);
         when(dispatch.tryStartActivity(any(Intent.class))).thenReturn(true);
@@ -842,6 +859,7 @@ public final class NfcDispatcherTest {
         when(mockContext.createPackageContextAsUser(anyString(), anyInt(),
                 any(UserHandle.class))).thenReturn(context);
         when(context.getPackageManager()).thenReturn(pm);
+        when(context.createContextAsUser(any(), anyInt())).thenReturn(context);
         when(pm.getLaunchIntentForPackage(packages.getFirst())).thenReturn(appLaunchIntent);
         when(pm.resolveActivity(appLaunchIntent, 0)).thenReturn(ri);
         when(dispatch.tryStartActivity(any(Intent.class))).thenReturn(true);
@@ -875,6 +893,7 @@ public final class NfcDispatcherTest {
         when(mockContext.createPackageContextAsUser(anyString(), anyInt(),
                 any(UserHandle.class))).thenReturn(context);
         when(context.getPackageManager()).thenReturn(pm);
+        when(context.createContextAsUser(any(), anyInt())).thenReturn(context);
         when(pm.getLaunchIntentForPackage(packages.getFirst())).thenReturn(appLaunchIntent);
         when(pm.resolveActivity(appLaunchIntent, 0)).thenReturn(ri);
         when(dispatch.tryStartActivity(any(Intent.class))).thenReturn(true);
@@ -908,6 +927,7 @@ public final class NfcDispatcherTest {
         when(mockContext.createPackageContextAsUser(anyString(), anyInt(),
                 any(UserHandle.class))).thenThrow(PackageManager.NameNotFoundException.class);
         when(context.getPackageManager()).thenReturn(pm);
+        when(context.createContextAsUser(any(), anyInt())).thenReturn(context);
         Field field = NfcDispatcher.DispatchInfo.class.getDeclaredField("intent");
         field.setAccessible(true);
         field.set(dispatch, intent);
@@ -972,6 +992,7 @@ public final class NfcDispatcherTest {
         when(mockContext.createPackageContextAsUser("android", 0, userHandle))
                 .thenReturn(context);
         when(context.getPackageManager()).thenReturn(pm);
+        when(context.createContextAsUser(any(), anyInt())).thenReturn(context);
         when(pm.getActivityInfo(any(ComponentName.class), anyInt())).thenReturn(activityInfo);
         when(mockContext.getPackageManager()).thenReturn(pm);
         when(pm.getApplicationLabel(appInfo)).thenReturn("appname");
@@ -1040,6 +1061,7 @@ public final class NfcDispatcherTest {
         when(mockContext.createPackageContextAsUser("android", 0, userHandle))
                 .thenReturn(context);
         when(context.getPackageManager()).thenReturn(pm);
+        when(context.createContextAsUser(any(), anyInt())).thenReturn(context);
         when(pm.getActivityInfo(any(ComponentName.class), anyInt())).thenReturn(activityInfo);
         when(mockContext.getPackageManager()).thenReturn(pm);
         when(pm.getApplicationLabel(appInfo)).thenReturn("appname");
@@ -1109,6 +1131,7 @@ public final class NfcDispatcherTest {
         when(mockContext.createPackageContextAsUser("android", 0, userHandle))
                 .thenReturn(context);
         when(context.getPackageManager()).thenReturn(pm);
+        when(context.createContextAsUser(any(), anyInt())).thenReturn(context);
         when(pm.getActivityInfo(any(ComponentName.class), anyInt())).thenReturn(activityInfo);
         when(mockContext.getPackageManager()).thenReturn(pm);
         when(pm.getApplicationLabel(appInfo)).thenReturn("appname");

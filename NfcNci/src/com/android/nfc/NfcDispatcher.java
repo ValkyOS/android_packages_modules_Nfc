@@ -225,6 +225,17 @@ class NfcDispatcher {
        mProvisioningOnly = false;
     }
 
+    // Android isolates notification channels and pending intents by the creating user.
+    static void showTagNotifications(NfcInjector injector, Context userContext,
+            List<String> allowed, List<String> muted) {
+        if (!allowed.isEmpty()) {
+            injector.createNfcTagAllowNotification(userContext, allowed, true).startNotification();
+        }
+        if (!muted.isEmpty()) {
+            injector.createNfcTagAllowNotification(userContext, muted, false).startNotification();
+        }
+    }
+
     private static Intent createNfcResolverIntent(
             Intent target,
             CharSequence title,
@@ -426,13 +437,15 @@ class NfcDispatcher {
             ArrayList<ResolveInfo> filtered = new ArrayList<>(activities);
 
             // Collect AppNames to notify user about App launch for the first time
-            List<String> notifyAppNames = new ArrayList<String>();
+            List<String> allowNames = new ArrayList<>();
+            List<String> muteNames = new ArrayList<>();
+            Context appContext = context.createContextAsUser(UserHandle.of(userId), 0);
 
             int muteAppCount = 0;
             for (ResolveInfo resolveInfo : activities) {
                 ActivityInfo activityInfo = resolveInfo.activityInfo;
                 String pkgName = activityInfo.packageName;
-                String appName = context.getPackageManager().getApplicationLabel(
+                String appName = appContext.getPackageManager().getApplicationLabel(
                         activityInfo.applicationInfo).toString();
                 Map<String, Boolean> preflist =
                         mNfcAdapter.getTagIntentAppPreferenceForUser(userId);
@@ -462,7 +475,12 @@ class NfcDispatcher {
                         if (DBG) Log.d(TAG, "checkPrefList: allow:" + pkgName);
                         mNfcAdapter.setTagIntentAppPreferenceForUser(userId, pkgName, true);
                     }
-                    notifyAppNames.add(appName);
+                    if (nfcstack26q2Updates() && intent.getAction() != NfcAdapter.ACTION_NDEF_DISCOVERED
+                            && intent.getAction() != Intent.ACTION_VIEW) {
+                        muteNames.add(appName);
+                    } else {
+                        allowNames.add(appName);
+                    }
                 }
             }
             if (muteAppCount > 0) {
@@ -478,15 +496,7 @@ class NfcDispatcher {
                     }
                 }
             }
-            if (notifyAppNames.size() > 0) {
-                boolean allowed = true;
-                if (intent.getAction() != NfcAdapter.ACTION_NDEF_DISCOVERED
-                        && intent.getAction() != Intent.ACTION_VIEW) {
-                    allowed = !nfcstack26q2Updates();
-                }
-                mInjector.createNfcTagAllowNotification(context, notifyAppNames, allowed)
-                        .startNotification();
-            }
+            showTagNotifications(mInjector, appContext, allowNames, muteNames);
             return filtered;
         }
 
@@ -637,9 +647,26 @@ class NfcDispatcher {
             return false;
         }
 
+        UserHandle getLinkUser(UserHandle current) {
+            if (hasWebActivity(current)) return current;
+            for (UserHandle profile : getActiveUserHandles(current)) {
+                if (!current.equals(profile) && hasWebActivity(profile)) return profile;
+            }
+            return current;
+        }
+
+        private boolean hasWebActivity(UserHandle user) {
+            return queryNfcIntentActivitiesAsUser(packageManager, intent, user).stream()
+                    .anyMatch(ri -> ri.activityInfo.exported);
+        }
+
         List<UserHandle> getCurrentActiveUserHandles() {
+            return getActiveUserHandles(UserHandle.of(ActivityManager.getCurrentUser()));
+        }
+
+        private List<UserHandle> getActiveUserHandles(UserHandle user) {
             UserManager um = context.createContextAsUser(
-                    UserHandle.of(ActivityManager.getCurrentUser()), /*flags=*/0)
+                    user, /*flags=*/0)
                     .getSystemService(UserManager.class);
             List<UserHandle> luh = um.getEnabledProfiles();
             List<UserHandle> rluh = new ArrayList<UserHandle>();
@@ -1166,9 +1193,6 @@ class NfcDispatcher {
         ArrayList<ResolveInfo> matches = new ArrayList<ResolveInfo>();
         List<ComponentInfo> registered = mTechListFilters.getComponents();
 
-        // Collect AppNames to notify user about App launch for the first time
-        List<String> notifyAppNames = new ArrayList<String>();
-
         PackageManager pm;
         List<UserHandle> luh = dispatch.getCurrentActiveUserHandles();
 
@@ -1180,6 +1204,8 @@ class NfcDispatcher {
                 Log.e(TAG, "tryTech: Could not create user package context");
                 return false;
             }
+            List<String> allowAppNames = new ArrayList<>();
+            List<String> muteAppNames = new ArrayList<>();
             // Check each registered activity to see if it matches
             for (ComponentInfo info : registered) {
                 // Don't allow wild card matching
@@ -1195,7 +1221,7 @@ class NfcDispatcher {
                             matches.add(info.resolveInfo);
                         } else {
                             String pkgName = info.resolveInfo.activityInfo.packageName;
-                            String appName = mContext.getPackageManager().getApplicationLabel(
+                            String appName = pm.getApplicationLabel(
                                     info.resolveInfo.activityInfo.applicationInfo).toString();
                             int userId = uh.getIdentifier();
                             Map<String, Boolean> preflist =
@@ -1212,7 +1238,11 @@ class NfcDispatcher {
                                     }
                                     mNfcAdapter.setTagIntentAppPreferenceForUser(userId,
                                             pkgName, !nfcstack26q2Updates());
-                                    notifyAppNames.add(appName);
+                                    if (nfcstack26q2Updates()) {
+                                        muteAppNames.add(appName);
+                                    } else {
+                                        allowAppNames.add(appName);
+                                    }
                                 } else {
                                     matches.add(info.resolveInfo);
                                     if (DBG) Log.d(TAG, "tryTech: allow:" + pkgName);
@@ -1224,11 +1254,11 @@ class NfcDispatcher {
                     }
                 }
             }
-        }
-
-        if (notifyAppNames.size() > 0) {
-            mNfcInjector.createNfcTagAllowNotification(mContext, notifyAppNames,
-                    !nfcstack26q2Updates()).startNotification();
+            // Never carry application labels across the user boundary.
+            if (!allowAppNames.isEmpty() || !muteAppNames.isEmpty()) {
+                Context userContext = mContext.createContextAsUser(uh, 0);
+                showTagNotifications(mNfcInjector, userContext, allowAppNames, muteAppNames);
+            }
         }
 
         if (matches.size() == 1) {
@@ -1416,11 +1446,14 @@ class NfcDispatcher {
         if (!mContext.getResources().getBoolean(R.bool.enable_nfc_url_open_dialog)) {
             return dispatch.tryStartActivity();
         }
+        int foregroundUser = ActivityManager.getCurrentUser();
+        UserHandle receiverUser = dispatch.getLinkUser(UserHandle.of(foregroundUser));
+        Context userContext = mContext.createContextAsUser(receiverUser, 0);
         AlertDialog.Builder builder = new AlertDialog.Builder(
-                mContext.getApplicationContext(),
+                userContext,
                 R.style.DialogAlertDayNight);
         builder.setTitle(R.string.title_confirm_url_open);
-        LayoutInflater inflater = LayoutInflater.from(mContext);
+        LayoutInflater inflater = LayoutInflater.from(userContext);
         View view = inflater.inflate(
             isTablet() ? R.layout.url_open_confirmation_tablet : R.layout.url_open_confirmation,
             null);
@@ -1433,7 +1466,10 @@ class NfcDispatcher {
         }
         builder.setNegativeButton(R.string.cancel, (dialog, which) -> {});
         builder.setPositiveButton(R.string.action_confirm_url_open, (dialog, which) -> {
-            dispatch.tryStartActivity();
+            if (ActivityManager.getCurrentUser() == foregroundUser
+                    && receiverUser.equals(dispatch.getLinkUser(UserHandle.of(foregroundUser)))) {
+                dispatch.tryStartActivity();
+            }
         });
         AlertDialog dialog = builder.create();
         dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_SYSTEM_DIALOG);

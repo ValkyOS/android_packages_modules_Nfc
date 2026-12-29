@@ -87,7 +87,7 @@ public class NfcInjector {
     private final NfcDiagnostics mNfcDiagnostics;
     private final NfcServiceManager.ServiceRegisterer mNfcManagerRegisterer;
     private final NfcWatchdog mNfcWatchdog;
-    private KeyguardManager mKeyguardManager;
+    private volatile KeyguardManager mKeyguardManager;
     private static NfcInjector sInstance;
     private CardEmulationManager mCardEmulationManager;
 
@@ -310,6 +310,14 @@ public class NfcInjector {
         return System.currentTimeMillis();
     }
 
+    static final String AUTO_OFF_KEY = "valky_nfc_auto_off_ms";
+
+    /** Global, in milliseconds. Unset and out-of-range values disable the timer. */
+    public int getAutoOffTimeoutMillis() {
+        int timeout = Settings.Global.getInt(mContext.getContentResolver(), AUTO_OFF_KEY, 0);
+        return timeout > 0 && timeout <= 3_600_000 ? timeout : 0;
+    }
+
     /**
      * Returns milliseconds since boot, including time spent in sleep.
      *
@@ -393,7 +401,7 @@ public class NfcInjector {
      *
      * isDeviceLocked() is based on context userId.
      */
-    public void onUserSwitched() {
+    public synchronized void onUserSwitched() {
         mKeyguardManager = mContext
                 .createContextAsUser(UserHandle.of(ActivityManager.getCurrentUser()), 0)
                 .getSystemService(KeyguardManager.class);
